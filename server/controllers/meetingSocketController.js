@@ -7,7 +7,10 @@ export function attachMeetingEvents(io) {
   io.on("connection", socket => {
     let roomId, member, queue = Promise.resolve();
     const run = fn => (...args) => {
-      queue = queue.then(() => fn(...args)).catch(error => console.error("Meeting event:", error.message));
+      queue = queue.then(() => fn(...args)).catch(error => {
+        console.error("Meeting event failed:", error.code || error.name);
+        if (socket.connected) socket.emit("meeting-error", {message: "Meeting service is unavailable. Please retry."});
+      });
     };
     const broadcastMembers = async id => io.to(id).emit("members", await listMembers(id));
     const leave = async () => {

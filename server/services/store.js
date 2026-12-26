@@ -27,15 +27,19 @@ function memoryStore() {
 }
 
 let storePromise;
+export function redisUrl() {
+  return process.env.REDIS_URL || process.env.KV_URL || process.env.UPSTASH_REDIS_URL || "";
+}
 export function getStore() {
   if (!storePromise) storePromise = (async () => {
-    if (!process.env.REDIS_URL) {
+    if (!redisUrl()) {
       if (process.env.VERCEL) throw new Error("REDIS_URL is required for Vercel meetings.");
       return memoryStore();
     }
-    const client = createClient({url: process.env.REDIS_URL});
-    client.on("error", error => console.error("Meeting storage:", error.message));
+    const client = createClient({url: redisUrl(), socket: {connectTimeout: 5000, reconnectStrategy: retries => retries < 2 ? 300 * (retries + 1) : new Error("Redis connection unavailable")}});
+    client.on("error", error => console.error("Meeting storage connection failed:", error.code || error.name));
     await client.connect();
+    client.on("end", () => { storePromise = null; });
     return client;
   })().catch(error => { storePromise = null; throw error; });
   return storePromise;

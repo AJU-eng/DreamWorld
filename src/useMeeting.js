@@ -10,10 +10,13 @@ export function useMeeting(id, name, stream, initialAudio, initialVideo) {
   const [reaction, setReaction] = useState("");
   const [self, setSelf] = useState("");
   const [connected, setConnected] = useState(false);
+  const [connectionError, setConnectionError] = useState("");
   const socket = useRef(null);
   const peers = useRef(new Map());
   const local = useRef(stream);
   const outgoingVideo = useRef(null);
+  const joinState = useRef({name, audio: initialAudio, video: initialVideo});
+  joinState.current = {name, audio: initialAudio, video: initialVideo};
   local.current = stream;
 
   function trackFor(kind) {
@@ -34,9 +37,12 @@ export function useMeeting(id, name, stream, initialAudio, initialVideo) {
   useEffect(() => {
     if (!id) return;
     const s = io({
-      path: __VERCEL_DEPLOYMENT__ ? "/api/socket-io/socket.io" : "/socket.io",
+      path: __VERCEL_DEPLOYMENT__ ? "/api/socket-io" : "/socket.io",
+      addTrailingSlash: false,
       ...(__VERCEL_DEPLOYMENT__ ? {transports: ["websocket"]} : {}),
       reconnection: true,
+      reconnectionAttempts: 5,
+      timeout: 10000,
     });
     socket.current = s;
     const pending = new Map();
@@ -60,10 +66,19 @@ export function useMeeting(id, name, stream, initialAudio, initialVideo) {
 
     s.on("connect", () => {
       setSelf(s.id);
-      setConnected(true);
-      s.emit("join", {id, name, video: initialVideo, audio: initialAudio});
+      setConnectionError("");
+      s.emit("join", {id, ...joinState.current});
+    });
+    s.on("connect_error", () => {
+      setConnected(false);
+      setConnectionError("Unable to connect to the meeting service. Check your connection and retry.");
+    });
+    s.on("meeting-error", error => {
+      setConnected(false);
+      setConnectionError(error.message || "Meeting service is unavailable.");
     });
     s.on("disconnect", () => {
+      setConnectionError("Meeting connection lost. Reconnecting…");
       setConnected(false);
       for (const pc of peers.current.values()) pc.close();
       peers.current.clear();
@@ -114,7 +129,7 @@ export function useMeeting(id, name, stream, initialAudio, initialVideo) {
         }
       } catch (error) { console.warn("Could not connect meeting media", error); }
     });
-    s.on("history", h => { setMessages(h.messages); setNotes(h.notes); setPolls(h.polls || []); });
+    s.on("history", h => { setConnected(true); setConnectionError(""); setMessages(h.messages); setNotes(h.notes); setPolls(h.polls || []); });
     s.on("chat", m => setMessages(a => [...a, m]));
     s.on("notes", setNotes);
     s.on("polls", setPolls);
@@ -136,6 +151,13 @@ export function useMeeting(id, name, stream, initialAudio, initialVideo) {
     };
   }, [id]);
 
+  function retryConnection() {
+    const s = socket.current;
+    if (!s) return;
+    setConnectionError("");
+    if (s.connected && id) s.emit("join", {id, ...joinState.current});
+    else s.connect();
+  }
   function emit(event, data) { socket.current?.emit(event, data); }
   async function replaceVideo(track) {
     outgoingVideo.current = track || null;
@@ -144,5 +166,5 @@ export function useMeeting(id, name, stream, initialAudio, initialVideo) {
       if (video) await video.sender.replaceTrack(track || null);
     }
   }
-  return {polls, members, remote, messages, notes, setNotes, reaction, self, connected, emit, replaceVideo};
+  return {polls, members, remote, messages, notes, setNotes, reaction, self, connected, connectionError, retryConnection, emit, replaceVideo};
 }

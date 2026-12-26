@@ -23,6 +23,7 @@ function App(){
  const [resume]=useState(()=>{const saved=readJoinedSession();return saved&&saved.room===getRoom()?saved:null});
  const [room,setRoom]=useState(getRoom),[phase,setPhase]=useState(()=>resume?"call":getRoom()?"lobby":"home"),[name,setName]=useState(()=>localStorage.getItem('meet-name')||'Guest'),[audio,setAudio]=useState(()=>resume?.audio??true),[video,setVideo]=useState(()=>resume?.video??true),[joinCode,setJoinCode]=useState(''),[panel,setPanel]=useState(''),[present,setPresent]=useState(false),[hand,setHand]=useState(false),[toast,setToast]=useState(''),[reactionMenu,setReactionMenu]=useState(false),[chat,setChat]=useState(''),[elapsed,setElapsed]=useState(0),[captions,setCaptions]=useState(false),[recording,setRecording]=useState(false),[settings,setSettings]=useState(false),[screen,setScreen]=useState(null);
  const meeting=useMeeting(phase==='call'?room:'',name,devices.stream,audio,video);
+ const [meetingError,setMeetingError]=useState(""),[busy,setBusy]=useState(false);
  const [schedule,setSchedule]=useState(false),[meetingTitle,setMeetingTitle]=useState(''),[dateTime,setDateTime]=useState(''),[pollQuestion,setPollQuestion]=useState(''),[pollOptions,setPollOptions]=useState('');
  const recorder=useRef(null),recognition=useRef(null),screenRef=useRef(null),toastTimer=useRef(null);
  function notify(t){setToast(t);clearTimeout(toastTimer.current);toastTimer.current=setTimeout(()=>setToast(''),3000)}
@@ -32,7 +33,22 @@ function App(){
  },[phase,room,audio,video]);
  useEffect(()=>{if(phase!=='call'){setElapsed(0);return}const t=setInterval(()=>setElapsed(x=>x+1),1000);return()=>clearInterval(t)},[phase]);
  function updateUrl(id){history.pushState({},'',id?'?room='+encodeURIComponent(id):location.pathname)}
- async function newRoom(){let id;try{const r=await fetch('/api/meetings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:'New meeting'})});if(!r.ok)throw Error();id=(await r.json()).id}catch{id=crypto.randomUUID().slice(0,12)}setRoom(id);updateUrl(id);setPhase('lobby')}
+ async function requestMeeting(url, options) {
+  const response=await fetch(url, {...options, signal:AbortSignal.timeout(15000)});
+  if(response.status===503)throw Error("Meeting service is temporarily unavailable. Please try again.");
+  if(!response.ok)throw Error("Could not access the meeting service. Please try again.");
+  return response.json();
+ }
+ async function newRoom(){
+  if(busy)return;
+  setMeetingError("");setBusy(true);
+  try{
+   const meeting=await requestMeeting("/api/meetings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title:"New meeting"})});
+   if(!meeting?.id)throw Error("The meeting service returned an invalid response.");
+   setRoom(meeting.id);updateUrl(meeting.id);setPhase("lobby");
+  }catch(error){setMeetingError(error.name==="TimeoutError"?"Meeting service timed out. Please try again.":error.message||"Could not create the meeting.");}
+  finally{setBusy(false)}
+ }
  async function scheduleMeeting(e){
   e.preventDefault();
   try{
@@ -46,8 +62,26 @@ function App(){
    setSchedule(false);setMeetingTitle('');setDateTime('');notify('Calendar invitation downloaded');
   }catch{notify('Could not schedule meeting')}
  }
- function joinExisting(e){e.preventDefault();let id=joinCode.trim();try{const u=new URL(id);id=u.searchParams.get('room')||u.pathname.split('/').filter(Boolean).pop()}catch{}if(!id)return;setRoom(id);updateUrl(id);setPhase('lobby')}
- function join(){sessionStorage.setItem('meet-joined',JSON.stringify({room,audio,video}));localStorage.setItem('meet-name',name.trim()||'Guest');setName(name.trim()||'Guest');setPhase('call')}
+ async function joinExisting(e){
+  e.preventDefault();if(busy)return;
+  let id=joinCode.trim();try{const u=new URL(id);id=u.searchParams.get("room")||u.pathname.split("/").filter(Boolean).pop()}catch{}
+  if(!id)return;
+  setBusy(true);setMeetingError("");
+  try{
+   const room=await requestMeeting("/api/meetings/"+encodeURIComponent(id));
+   if(!room?.id)throw Error("Meeting not found. Check the code or link.");
+   setRoom(room.id);updateUrl(room.id);setPhase("lobby");
+  }catch(error){setMeetingError(error.message||"Could not join the meeting.");}
+  finally{setBusy(false)}
+ }
+ async function join(){
+  if(busy)return;setBusy(true);setMeetingError('');
+  try{
+   const existing=await requestMeeting('/api/meetings/'+encodeURIComponent(room));
+   if(!existing?.id)throw Error('Meeting not found. Check the link.');
+  }catch(error){setMeetingError(error.message||'Could not join the meeting.');return}
+  finally{setBusy(false)}
+  sessionStorage.setItem('meet-joined',JSON.stringify({room,audio,video}));localStorage.setItem('meet-name',name.trim()||'Guest');setName(name.trim()||'Guest');setPhase('call')}
  function toggleAudio(){const v=!audio;setAudio(v);devices.stream?.getAudioTracks().forEach(t=>t.enabled=v);meeting.emit('state',{audio:v})}
  function toggleVideo(){const v=!video;if(v&&!devices.stream?.getVideoTracks().length)devices.start();setVideo(v);devices.stream?.getVideoTracks().forEach(t=>t.enabled=v);meeting.emit('state',{video:v})}
  useEffect(()=>{devices.stream?.getAudioTracks().forEach(t=>t.enabled=audio);devices.stream?.getVideoTracks().forEach(t=>t.enabled=video)},[devices.stream,audio,video]);
@@ -57,7 +91,7 @@ function App(){
  }
  function stopScreen(){screenRef.current?.getTracks().forEach(t=>t.stop());screenRef.current=null;setScreen(null);setPresent(false);meeting.replaceVideo(devices.stream?.getVideoTracks()[0]);meeting.emit('state',{presenting:false})}
  async function copyLink(){try{await navigator.clipboard.writeText(location.href);notify('Meeting link copied')}catch{notify('Could not copy link')}}
- function leave(){sessionStorage.removeItem('meet-joined');if(present)stopScreen();if(recording)recordToggle();recognition.current?.stop();meeting.emit('leave');devices.stop();setPhase('home');setRoom('');setPanel('');setHand(false);setCaptions(false);updateUrl('')}
+ function leave(){setMeetingError('');sessionStorage.removeItem('meet-joined');if(present)stopScreen();if(recording)recordToggle();recognition.current?.stop();meeting.emit('leave');devices.stop();setPhase('home');setRoom('');setPanel('');setHand(false);setCaptions(false);updateUrl('')}
  function recordToggle(){
   if(recording){recorder.current?.stop();setRecording(false);return}
   try{const s=screen||devices.stream;if(!s)throw Error();const r=new MediaRecorder(s);const chunks=[];r.ondataavailable=e=>chunks.push(e.data);r.onstop=()=>{const u=URL.createObjectURL(new Blob(chunks,{type:r.mimeType}));const a=document.createElement('a');a.href=u;a.download='meeting-recording.webm';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};r.start();recorder.current=r;setRecording(true);notify('Local recording started')}catch{notify('Recording unavailable in this browser')}
@@ -69,15 +103,15 @@ function App(){
  <header><Logo/><div className="header-right"><button className="plain" onClick={()=>setSettings(true)}><Settings size={19}/> Settings</button><div className="avatar small">{name.charAt(0).toUpperCase()}</div></div></header>
  {phase==='home'&&<main className="home">
  <section className="hero"><div className="hero-copy"><div className="eyebrow"><span className="dot"/> VIDEO WORKSPACE</div><h1>Meet face to face.<br/><span>From anywhere.</span></h1><p>Start a video meeting, share your screen, and stay connected with your team.</p>
- <div className="actions"><button className="primary" onClick={newRoom}><Plus size={21}/> New meeting</button><button className="schedule-button" onClick={()=>setSchedule(true)}><CalendarDays size={18}/> Schedule</button></div>
- <form className="join-form" onSubmit={joinExisting}><Link size={19}/><input value={joinCode} onChange={e=>setJoinCode(e.target.value)} placeholder="Enter a code or link"/><button disabled={!joinCode.trim()}>Join <ArrowRight size={16}/></button></form></div>
+ <div className="actions"><button className="primary" disabled={busy} onClick={newRoom}><Plus size={21}/> New meeting</button><button className="schedule-button" onClick={()=>setSchedule(true)}><CalendarDays size={18}/> Schedule</button></div>
+ <form className="join-form" onSubmit={joinExisting}><Link size={19}/><input value={joinCode} onChange={e=>setJoinCode(e.target.value)} placeholder="Enter a code or link"/><button disabled={busy||!joinCode.trim()}>Join <ArrowRight size={16}/></button></form>{meetingError&&<p className="meeting-error" role="alert">{meetingError}</p>}</div>
  <div className="hero-art"><Illustration/></div></section>
  <section className="home-bottom"><div className="section-title"><h2>Meeting workspace</h2><span>Quick access</span></div>
  <div className="feature-grid">
  {[{icon:Users,title:'Video meetings',desc:'Meet with your team in real time.'},{icon:MonitorUp,title:'Screen sharing',desc:'Present your screen during a call.'},{icon:MessageSquare,title:'In-call chat',desc:'Share messages with participants.'}].map(({icon:I,title,desc})=><div className="feature" key={title}><div className="feature-icon"><I size={22}/></div><h3>{title}</h3><p>{desc}</p></div>)}</div></section>
  </main>}
  {phase==='lobby'&&<main className="lobby"><button className="back" onClick={leave}>← Back to home</button><div className="lobby-grid"><div><div className="preview">{video&&devices.stream?.getVideoTracks().length?<Feed stream={devices.stream} muted/>:<div className="avatar large">{name.charAt(0).toUpperCase()}</div>}<div className="preview-controls"><IconButton icon={audio?Mic:MicOff} label="Toggle microphone" onClick={toggleAudio} danger={!audio}/><IconButton icon={video?Camera:VideoOff} label="Toggle camera" onClick={toggleVideo} danger={!video}/></div></div>{devices.error&&<div className="muted">{devices.error} <button className="retry-camera" onClick={()=>devices.start()}>Retry devices</button></div>}</div>
- <div className="lobby-info"><div className="eyebrow">MEETING LOBBY</div><h1>Ready to join?</h1><p>Check your camera and microphone before entering.</p><label>Your name<input value={name} onChange={e=>setName(e.target.value)} maxLength={60}/></label><button className="primary" onClick={join}>Join meeting <ArrowRight size={18}/></button><button className="plain" onClick={copyLink}><Copy size={17}/> Copy meeting link</button></div></div></main>}
+ <div className="lobby-info"><div className="eyebrow">MEETING LOBBY</div><h1>Ready to join?</h1><p>Check your camera and microphone before entering.</p><label>Your name<input value={name} onChange={e=>setName(e.target.value)} maxLength={60}/></label>{meetingError&&<p className="meeting-error" role="alert">{meetingError}</p>}<button className="primary" disabled={busy} onClick={join}>Join meeting <ArrowRight size={18}/></button><button className="plain" onClick={copyLink}><Copy size={17}/> Copy meeting link</button></div></div></main>}
  {phase==='call'&&<main className="call">
  <div className="call-heading"><div><div className="eyebrow"><span className="dot"/> LIVE MEETING</div><h2>Team meeting</h2></div><button className="secondary" onClick={copyLink}><Copy size={16}/> Copy link</button></div>
  <div className="call-body"><div className={'tiles '+(panel?'with-panel ':'')+(meeting.members.every(m=>m.id===meeting.self)?'single-tile':'')}>
@@ -90,7 +124,7 @@ function App(){
  {(!meeting.remote[m.id]||(!m.video&&!m.presenting))&&<div className="avatar large">{m.name.charAt(0).toUpperCase()}</div>}
  <div className="tile-label">{!m.audio&&<MicOff size={15}/>} {m.name} {m.hand?" ✋":""} {m.presenting?" · Presenting":""}</div>
  </div>)}
- {!meeting.connected&&<div className="connection-status">Connecting to meeting…</div>}
+ {!meeting.connected&&<div className="connection-status" role="status">{meeting.connectionError||"Connecting to meeting…"} {meeting.connectionError&&<button onClick={meeting.retryConnection}>Retry</button>}</div>}
  </div>
  {panel&&<aside className="sidepanel"><div className="panel-head"><h3>{panel==='people'?'Participants':panel==='chat'?'Meeting chat':panel==='polls'?'Polls':'Shared notes'}</h3><button onClick={()=>setPanel('')}>✕</button></div>
  {panel==='people'&&meeting.members.map(m=><div className="person" key={m.id}><div className="avatar small">{m.name.charAt(0).toUpperCase()}</div><span>{m.name}{m.id===meeting.self?' (you)':''}</span>{!m.audio&&<MicOff size={16}/>}</div>)}
