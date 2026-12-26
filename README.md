@@ -1,44 +1,49 @@
 # Meet Studio
 
-A React and Tailwind video meeting workspace with a layered Express and Socket.IO backend.
+A React and Tailwind meeting workspace with a layered Express and Socket.IO backend.
 
-## Run locally
+## Local development
 
-Install Node.js 20 or newer, then run
+Install Node.js 20 or newer, then run:
 
-```sh
-npm install
-npm run dev
-```
+    npm install
+    npm run dev
 
-Open the Vite URL printed in the terminal, normally http://localhost:5173. The API runs on port 3001. Open a second browser window and paste the meeting link to try a call. Camera and microphone permissions are required for local media. Screen sharing and captions depend on browser support.
+Open the Vite URL shown in the terminal. The local API listens on port 3001. Without REDIS_URL, local development uses in-memory storage. Set REDIS_URL in your environment to use Redis locally.
 
-For a production build, run `npm run build` followed by `npm start`. The server serves the built application on port 3001.
+Other commands
 
-## Features
+    npm test
+    npm run build
+    npm start
 
-- Meeting creation, join links and pre-call camera preview
-- Browser-to-browser audio and video using WebRTC
-- Microphone and camera toggles, screen sharing and participant list
-- In-call chat, raised hands, reactions and shared notes
-- Browser speech recognition captions when supported
-- Local recording of the selected local camera or screen stream
-- Responsive layout and display name settings
+The production start command serves the built frontend and API from the Node server.
+
+## Deploy to Vercel
+
+1. Import this repository as a Vite project. Use npm run build and the dist output directory.
+2. Enable Fluid compute for the project.
+3. Provision a Redis integration through Vercel Marketplace or supply a compatible Redis service. It must support normal Redis commands and Pub/Sub.
+4. Add its connection URL as REDIS_URL to the Vercel environment used by the deployment. Keep this value server-side.
+5. Redeploy after adding the environment variable.
+
+The API functions live under api/meetings. The Socket.IO function is api/socket-io.js and uses the WebSocket transport on Vercel. The Redis adapter distributes events between function instances, and the meeting service stores room data in Redis. Function connections can reach their duration limit, so the client reconnects automatically. Redis integration pricing and Vercel usage limits apply.
+
+Without REDIS_URL, deployed functions return an error rather than silently creating separate rooms on different instances. Local development can still use the in-memory store.
+
+## Verify deployment
+
+Create a meeting on the deployed site and open its link in a second browser. Check that both participants appear, then try chat, notes, polls and screen sharing. Refresh one tab to verify rejoining. Camera capture requires browser permission and HTTPS or localhost. WebRTC calls across different networks may require a separately provisioned TURN relay; no relay credentials are included.
 
 ## Architecture
 
-- `src/main.jsx` contains the application views and reusable controls.
-- `src/media.jsx` manages device capture and video rendering.
-- `src/useMeeting.js` manages real-time events and peer connections.
-- server/index.js configures Express, Socket.IO, and server startup.
-- server/routes/meetingRoutes.js maps HTTP endpoints to handlers.
-- server/controllers/meetingController.js handles HTTP requests.
-- server/controllers/meetingSocketController.js handles real-time events.
-- server/services/meetingService.js manages in-memory meeting data.
+- src/main.jsx contains the views and controls.
+- src/media.jsx manages camera and microphone capture.
+- src/useMeeting.js manages Socket.IO and WebRTC peers.
+- server/app.js configures Express.
+- server/routes and server/controllers handle HTTP and real-time events.
+- server/services manages meeting data and storage.
+- server/realtime.js configures the shared Socket.IO server.
+- api contains Vercel function entry points.
 
-## Scope and deployment notes
-
-Meeting data is kept in memory and resets when the server restarts. Recordings download locally and contain only the selected local stream. The peer mesh is intended for small meetings. Calls across networks may require a TURN relay and HTTPS. This implementation does not include calendar integrations, cloud recordings, breakout rooms, moderation tools, or enterprise administration. Those require additional services and product work.
-
-
-"# DreamWorld" 
+Meeting metadata, chat, notes and polls have a seven-day retention period in Redis. Presence expires after a minute without a heartbeat. Recordings are local downloads of the selected local stream.

@@ -33,7 +33,11 @@ export function useMeeting(id, name, stream, initialAudio, initialVideo) {
 
   useEffect(() => {
     if (!id) return;
-    const s = io();
+    const s = io({
+      path: __VERCEL_DEPLOYMENT__ ? "/api/socket-io/socket.io" : "/socket.io",
+      ...(__VERCEL_DEPLOYMENT__ ? {transports: ["websocket"]} : {}),
+      reconnection: true,
+    });
     socket.current = s;
     const pending = new Map();
     let timer;
